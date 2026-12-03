@@ -178,7 +178,7 @@ describe('OrangebeardVitestReporter', () => {
             branches: { total: 0, covered: 0, pct: 100 },
             functions: { total: 2, covered: 1, pct: 50 },
           },
-        },
+        }
         ),
         getUncoveredLines: () => [1, 2, 3],
       }),
