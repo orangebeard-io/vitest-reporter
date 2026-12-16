@@ -1,6 +1,6 @@
 {
   "name": "@orangebeard-io/vitest-orangebeard-reporter",
-  "version": "1.0.1020",
+  "version": "1.0.1021",
   "description": "Vitest reporter that sends real-time results to Orangebeard via @orangebeard-io/javascript-client",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
