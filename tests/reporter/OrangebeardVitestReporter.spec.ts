@@ -242,11 +242,13 @@ describe('OrangebeardVitestReporter', () => {
 
     const retryAttributes = (call: any[]) => call[0].attributes.filter((a: any) => a.key === 'Retry');
     const finishedStatuses = () => client.finishTest.mock.calls.map((c: any[]) => [c[0], c[1].status]);
-    const errorLogsFor = (testUUID: string) =>
+    const logsFor = (testUUID: string, level: string) =>
       client.log.mock.calls
         .map((c: any[]) => c[0])
-        .filter((l: any) => l.testUUID === testUUID && l.logLevel === 'ERROR')
+        .filter((l: any) => l.testUUID === testUUID && l.logLevel === level)
         .map((l: any) => l.message);
+    const errorLogsFor = (testUUID: string) => logsFor(testUUID, 'ERROR');
+    const firstTryNotice = expect.stringContaining('attached to the first try');
 
     it('reports every attempt from attempts() as a separate test with the same name', () => {
       const { testCase } = createTestCase('t-retry', 'flaky test');
@@ -278,6 +280,11 @@ describe('OrangebeardVitestReporter', () => {
       expect(errorLogsFor('test-uuid-0')[0]).toContain('boom 1');
       expect(errorLogsFor('test-uuid-1')[0]).toContain('boom 2');
       expect(errorLogsFor('test-uuid-2')).toEqual([]);
+
+      // Each retry points to the first try for console logs and artifacts; the first try does not.
+      expect(logsFor('test-uuid-0', 'INFO')).not.toContainEqual(firstTryNotice);
+      expect(logsFor('test-uuid-1', 'INFO')).toContainEqual(firstTryNotice);
+      expect(logsFor('test-uuid-2', 'INFO')).toContainEqual(firstTryNotice);
     });
 
     it('falls back to the retry count when attempts() is not available (Vitest < 5)', () => {
@@ -297,6 +304,7 @@ describe('OrangebeardVitestReporter', () => {
       ]);
       expect(errorLogsFor('test-uuid-0')[0]).toContain('first try failed');
       expect(errorLogsFor('test-uuid-1')).toEqual([]);
+      expect(logsFor('test-uuid-1', 'INFO')).toContainEqual(firstTryNotice);
     });
 
     it('reports a single test when there was only one attempt', () => {
@@ -311,6 +319,7 @@ describe('OrangebeardVitestReporter', () => {
 
       expect(client.startTest).toHaveBeenCalledTimes(1);
       expect(finishedStatuses()).toEqual([['test-uuid-0', 'PASSED']]);
+      expect(logsFor('test-uuid-0', 'INFO')).not.toContainEqual(firstTryNotice);
     });
   });
 });

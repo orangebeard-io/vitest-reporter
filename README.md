@@ -141,7 +141,7 @@ The reporter follows these mapping rules:
   - Every try of a test that Vitest retries (`retry`) or repeats (`repeats`) is reported as a separate Orangebeard test with the same suite and name, each with its own status and errors. Orangebeard collapses them into one result with retries.
   - Retried tries carry a `Retry` attribute (1, 2, ...); repeated runs carry a `Repeat` attribute.
   - On Vitest 5+ the start and end time of each try come from Vitest. On older versions the failed tries are rebuilt from the retry count and the reported errors.
-  - Console logs and artifacts are attached to the first try, because Vitest does not tell reporters when a retry starts.
+  - Console logs and artifacts are attached to the first try, because Vitest does not tell reporters when a retry starts. Each retry gets an INFO log entry saying so.
 
 - **BEFORE / AFTER classification**
   - Test names that contain `beforeAll`, `before all`, `beforeEach`, `before each` or `setup` are reported as `TestType.BEFORE`.

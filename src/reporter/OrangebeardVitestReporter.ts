@@ -106,6 +106,9 @@ export class OrangebeardVitestReporter implements Reporter {
     // suite and name; Orangebeard collapses them into one result with retries.
     this.collectAttempts(test).forEach((attempt, index) => {
       const testUUID = index === 0 ? firstTestUUID : this.startOrangebeardTest(test, attempt);
+      if (index > 0) {
+        this.logFirstTryNotice(testUUID);
+      }
       this.logErrors(test, testUUID, attempt.errors);
 
       const status: TestStatus | undefined = attempt.state ? testStatusMap[attempt.state] : undefined;
@@ -119,6 +122,21 @@ export class OrangebeardVitestReporter implements Reporter {
     });
 
     this.tests.delete(test.id);
+  }
+
+  /**
+   * Vitest does not tell reporters when a retry starts, so console logs and artifacts of every try
+   * end up on the first try. Say so on each retry, so nobody looks for them there in vain.
+   */
+  private logFirstTryNotice(testUUID: UUID): void {
+    this.client.log({
+      logFormat: LogFormat.PLAIN_TEXT,
+      logLevel: LogLevel.INFO,
+      logTime: getTime(),
+      message: 'Console logs and artifacts of all tries of this test are attached to the first try.',
+      testRunUUID: this.testRunId,
+      testUUID,
+    });
   }
 
   private logErrors(test: TestCase, testUUID: UUID, errors: ReadonlyArray<unknown>): void {
