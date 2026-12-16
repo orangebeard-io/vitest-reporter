@@ -37,6 +37,16 @@ type BufferedConsoleLog = {
   log: UserConsoleLog;
 };
 
+/** One try of a test case: the first run, a retry or a repeat. */
+type Attempt = {
+  state: string | undefined;
+  errors: ReadonlyArray<unknown>;
+  startTime?: string;
+  endTime?: string;
+  retryIndex: number;
+  repeatIndex: number;
+};
+
 export class OrangebeardVitestReporter implements Reporter {
   private readonly client: OrangebeardAsyncV3Client;
   private readonly config: OrangebeardParameters;
@@ -90,68 +100,89 @@ export class OrangebeardVitestReporter implements Reporter {
    * Final result for a test case – finish the Orangebeard test and log errors.
    */
   onTestCaseResult(test: TestCase): void {
-    const testUUID = this.ensureTestStarted(test);
-    const result = test.result();
+    const firstTestUUID = this.ensureTestStarted(test);
 
-    const status: TestStatus | undefined = result?.state
-      ? testStatusMap[result.state]
-      : undefined;
+    // Every try of a retried (or repeated) test becomes its own Orangebeard test with the same
+    // suite and name; Orangebeard collapses them into one result with retries.
+    this.collectAttempts(test).forEach((attempt, index) => {
+      const testUUID = index === 0 ? firstTestUUID : this.startOrangebeardTest(test, attempt);
+      if (index > 0) {
+        this.logFirstTryNotice(testUUID);
+      }
+      this.logErrors(test, testUUID, attempt.errors);
 
-    if (result && Array.isArray(result.errors) && result.errors.length > 0) {
-      for (const error of result.errors) {
-        const message = ansiToMarkdown(removeAnsi(String((error as any).message ?? (error as any).name ?? 'Test failed')));
+      const status: TestStatus | undefined = attempt.state ? testStatusMap[attempt.state] : undefined;
+      if (status) {
+        this.client.finishTest(testUUID, {
+          testRunUUID: this.testRunId,
+          status,
+          endTime: attempt.endTime ?? getTime(),
+        });
+      }
+    });
+
+    this.tests.delete(test.id);
+  }
+
+  /**
+   * Vitest does not tell reporters when a retry starts, so console logs and artifacts of every try
+   * end up on the first try. Say so on each retry, so nobody looks for them there in vain.
+   */
+  private logFirstTryNotice(testUUID: UUID): void {
+    this.client.log({
+      logFormat: LogFormat.PLAIN_TEXT,
+      logLevel: LogLevel.INFO,
+      logTime: getTime(),
+      message: 'Console logs and artifacts of all tries of this test are attached to the first try.',
+      testRunUUID: this.testRunId,
+      testUUID,
+    });
+  }
+
+  private logErrors(test: TestCase, testUUID: UUID, errors: ReadonlyArray<unknown>): void {
+    for (const error of errors) {
+      const message = ansiToMarkdown(removeAnsi(String((error as any).message ?? (error as any).name ?? 'Test failed')));
+      this.client.log({
+        logFormat: LogFormat.MARKDOWN,
+        logLevel: LogLevel.ERROR,
+        logTime: getTime(),
+        message,
+        testRunUUID: this.testRunId,
+        testUUID,
+      });
+
+      const stack = (error as any).stack as string | undefined;
+      if (stack) {
         this.client.log({
           logFormat: LogFormat.MARKDOWN,
           logLevel: LogLevel.ERROR,
           logTime: getTime(),
-          message,
+          message: '```text\n' + removeAnsi(stack) + '\n```',
           testRunUUID: this.testRunId,
           testUUID,
         });
+      }
 
-        const stack = (error as any).stack as string | undefined;
-        if (stack) {
-          this.client.log({
-            logFormat: LogFormat.MARKDOWN,
-            logLevel: LogLevel.ERROR,
-            logTime: getTime(),
-            message: '```text\n' + removeAnsi(stack) + '\n```',
-            testRunUUID: this.testRunId,
-            testUUID,
-          });
-        }
-
-        const location = test.location as any;
-        if (location && typeof location.line === 'number') {
-          try {
-            const file = (location as any).file ?? (location as any).fileName ?? undefined;
-            if (file) {
-              const snippet = getCodeSnippet(file, location.line);
-              this.client.log({
-                logFormat: LogFormat.MARKDOWN,
-                logLevel: LogLevel.INFO,
-                logTime: getTime(),
-                message: snippet,
-                testRunUUID: this.testRunId,
-                testUUID,
-              });
-            }
-          } catch {
-            // best-effort: ignore snippet failures
+      const location = test.location as any;
+      if (location && typeof location.line === 'number') {
+        try {
+          const file = (location as any).file ?? (location as any).fileName ?? undefined;
+          if (file) {
+            const snippet = getCodeSnippet(file, location.line);
+            this.client.log({
+              logFormat: LogFormat.MARKDOWN,
+              logLevel: LogLevel.INFO,
+              logTime: getTime(),
+              message: snippet,
+              testRunUUID: this.testRunId,
+              testUUID,
+            });
           }
+        } catch {
+          // best-effort: ignore snippet failures
         }
       }
     }
-
-    if (status) {
-      this.client.finishTest(testUUID, {
-        testRunUUID: this.testRunId,
-        status,
-        endTime: getTime(),
-      });
-    }
-
-    this.tests.delete(test.id);
   }
 
   /**
@@ -305,28 +336,73 @@ export class OrangebeardVitestReporter implements Reporter {
       return existing;
     }
 
-    const suiteUUID = this.getOrStartSuiteForTest(test);
-
-    const attributes: Attribute[] = [];
-    const fullName = test.name ?? '';
-    const testType: TestType = determineTestType(fullName);
-
-    const description = this.getTestDescription(test);
-
-    const testUUID = this.client.startTest({
-      testType,
-      testRunUUID: this.testRunId,
-      suiteUUID,
-      testName: test.name,
-      startTime: getTime(),
-      description,
-      attributes,
-    });
+    const testUUID = this.startOrangebeardTest(test);
 
     this.tests.set(test.id, testUUID);
     this.flushBufferedLogs(test.id, testUUID);
 
     return testUUID;
+  }
+
+  /**
+   * Starts an Orangebeard test for the given test case. For a retry or repeat, pass the attempt:
+   * it sets the start time and adds Retry / Repeat attributes.
+   */
+  private startOrangebeardTest(test: TestCase, attempt?: Attempt): UUID {
+    const attributes: Attribute[] = [];
+    if (attempt && attempt.retryIndex > 0) {
+      attributes.push({ key: 'Retry', value: String(attempt.retryIndex) });
+    }
+    if (attempt && attempt.repeatIndex > 0) {
+      attributes.push({ key: 'Repeat', value: String(attempt.repeatIndex) });
+    }
+
+    return this.client.startTest({
+      testType: determineTestType(test.name ?? ''),
+      testRunUUID: this.testRunId,
+      suiteUUID: this.getOrStartSuiteForTest(test),
+      testName: test.name,
+      startTime: attempt?.startTime ?? getTime(),
+      description: this.getTestDescription(test),
+      attributes,
+    });
+  }
+
+  /**
+   * The tries of a test case, in order. Vitest 5+ exposes them via `attempts()`. Older versions
+   * only give the retry count and every error of every try, so the failed tries are rebuilt from those.
+   */
+  private collectAttempts(test: TestCase): Attempt[] {
+    const result = test.result();
+    const errors = Array.isArray(result?.errors) ? result.errors : [];
+    const attemptsFn = (test as any).attempts;
+    const attempts: ReadonlyArray<any> | undefined = typeof attemptsFn === 'function' ? attemptsFn.call(test) : undefined;
+
+    if (attempts && attempts.length > 1) {
+      return attempts.map((a) => ({
+        state: a.state,
+        errors: a.errors ?? [],
+        startTime: typeof a.startTime === 'number' ? timeFromEpochMs(a.startTime) : undefined,
+        endTime: typeof a.startTime === 'number' && typeof a.duration === 'number'
+          ? timeFromEpochMs(a.startTime + a.duration)
+          : undefined,
+        retryIndex: a.retryIndex ?? 0,
+        repeatIndex: a.repeatIndex ?? 0,
+      }));
+    }
+
+    const retryCount: number = attempts ? 0 : ((test as any).diagnostic?.()?.retryCount ?? 0);
+    const failedTries: Attempt[] = Array.from({ length: retryCount }, (_, i) => ({
+      state: 'failed',
+      errors: errors[i] !== undefined ? [errors[i]] : [],
+      retryIndex: i,
+      repeatIndex: 0,
+    }));
+
+    return [
+      ...failedTries,
+      { state: result?.state, errors: errors.slice(retryCount), retryIndex: retryCount, repeatIndex: 0 },
+    ];
   }
 
   private getOrStartSuiteForTest(test: TestCase): UUID {
@@ -381,11 +457,14 @@ export class OrangebeardVitestReporter implements Reporter {
       segments.push(projectName ?? 'root');
     }
 
-    let current: TestSuite | TestModule | undefined = (test as any).suite ?? (test as any).parent;
-    while (current && (current as TestSuite).name) {
-      segments.push((current as TestSuite).name);
+    // Walk up from the test's own describe block, so prepend to keep the outermost suite first.
+    const describes: string[] = [];
+    let current: TestSuite | TestModule | undefined = (test as any).parent ?? (test as any).suite;
+    while (current && current.type !== 'module' && (current as TestSuite).name) {
+      describes.unshift((current as TestSuite).name);
       current = (current as TestSuite).parent as TestSuite | TestModule | undefined;
     }
+    segments.push(...describes);
 
     return segments.filter((s) => s && s.trim().length > 0);
   }

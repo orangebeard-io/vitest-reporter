@@ -1,0 +1,53 @@
+name: Test
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: write # Orangebeard pipeline summary comment
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      # vitest.config.ts loads the reporter from dist, so build before testing
+      - name: Build
+        run: npm run build
+
+      # The reporter under test reports this run to Orangebeard. Pull requests from forks get no
+      # secrets; their run is then not recorded, but the tests still run.
+      - name: Run tests
+        run: npm test
+        env:
+          ORANGEBEARD_ENDPOINT: https://app.orangebeard.io/orangebeard
+          ORANGEBEARD_PROJECT: listeners
+          ORANGEBEARD_TOKEN: ${{ secrets.ORANGEBEARD_TOKEN }}
+          ORANGEBEARD_TESTSET: vitest-reporter
+          ORANGEBEARD_DESCRIPTION: ${{ github.event.pull_request.title }}
+          ORANGEBEARD_ATTRIBUTES: pipeline:pull-request;pr:${{ github.event.pull_request.number }}
+          ORANGEBEARD_REFERENCE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ORANGEBEARD_RUN_INFO_FILE: ${{ runner.temp }}/orangebeard-run-info.jsonl
+
+      # Shows the Orangebeard run in the job summary and in a comment on the pull request.
+      - uses: orangebeard-io/pipeline-summary-action@v1
+        if: always()
+        with:
+          token: ${{ secrets.ORANGEBEARD_TOKEN }}
+          run-info-file: ${{ runner.temp }}/orangebeard-run-info.jsonl
