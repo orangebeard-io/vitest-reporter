@@ -201,6 +201,118 @@ describe('OrangebeardVitestReporter', () => {
       endTime: expect.any(String),
     });
   });
+
+  it('starts nested describe suites from outermost to innermost', () => {
+    const client = getClient(reporter);
+    client.startSuite.mockImplementation((s: any) => [`suite-${s.suiteNames[0]}`]);
+
+    const absFile = path.join(process.cwd(), 'tests', 'nested.test.ts');
+    const module: any = { type: 'module', moduleId: absFile };
+    const outer: any = { type: 'suite', name: 'outer', parent: module };
+    const inner: any = { type: 'suite', name: 'inner', parent: outer };
+    const testCase: any = {
+      id: 't-nested',
+      name: 'nested test',
+      module,
+      parent: inner,
+      location: { file: absFile, line: 1, column: 1 },
+      result: () => ({ state: 'passed', errors: [] }),
+    };
+
+    reporter.onTestRunStart();
+    reporter.onTestCaseReady(testCase);
+
+    const relFile = path.join('tests', 'nested.test.ts');
+    expect(client.startSuite.mock.calls.map((c: any[]) => [c[0].suiteNames[0], c[0].parentSuiteUUID])).toEqual([
+      [relFile, undefined],
+      ['outer', `suite-${relFile}`],
+      ['inner', 'suite-outer'],
+    ]);
+    expect(client.startTest).toHaveBeenCalledWith(expect.objectContaining({ suiteUUID: 'suite-inner' }));
+  });
+
+  describe('retries', () => {
+    let client: any;
+
+    beforeEach(() => {
+      client = getClient(reporter);
+      let n = 0;
+      client.startTest.mockImplementation(() => `test-uuid-${n++}`);
+    });
+
+    const retryAttributes = (call: any[]) => call[0].attributes.filter((a: any) => a.key === 'Retry');
+    const finishedStatuses = () => client.finishTest.mock.calls.map((c: any[]) => [c[0], c[1].status]);
+    const errorLogsFor = (testUUID: string) =>
+      client.log.mock.calls
+        .map((c: any[]) => c[0])
+        .filter((l: any) => l.testUUID === testUUID && l.logLevel === 'ERROR')
+        .map((l: any) => l.message);
+
+    it('reports every attempt from attempts() as a separate test with the same name', () => {
+      const { testCase } = createTestCase('t-retry', 'flaky test');
+      testCase.result = () => ({ state: 'passed', errors: [{ message: 'boom 1' }, { message: 'boom 2' }] });
+      testCase.attempts = () => [
+        { state: 'failed', errors: [{ message: 'boom 1' }], startTime: 1_000, duration: 10, retryIndex: 0, repeatIndex: 0 },
+        { state: 'failed', errors: [{ message: 'boom 2' }], startTime: 1_020, duration: 10, retryIndex: 1, repeatIndex: 0 },
+        { state: 'passed', errors: undefined, startTime: 1_040, duration: 10, retryIndex: 2, repeatIndex: 0 },
+      ];
+
+      reporter.onTestRunStart();
+      reporter.onTestCaseReady(testCase);
+      reporter.onTestCaseResult(testCase);
+
+      expect(client.startTest).toHaveBeenCalledTimes(3);
+      for (const call of client.startTest.mock.calls) {
+        expect(call[0]).toEqual(expect.objectContaining({ testName: 'flaky test', suiteUUID: 'suite-uuid' }));
+      }
+      expect(client.startTest.mock.calls.map(retryAttributes)).toEqual([
+        [],
+        [{ key: 'Retry', value: '1' }],
+        [{ key: 'Retry', value: '2' }],
+      ]);
+      expect(finishedStatuses()).toEqual([
+        ['test-uuid-0', 'FAILED'],
+        ['test-uuid-1', 'FAILED'],
+        ['test-uuid-2', 'PASSED'],
+      ]);
+      expect(errorLogsFor('test-uuid-0')[0]).toContain('boom 1');
+      expect(errorLogsFor('test-uuid-1')[0]).toContain('boom 2');
+      expect(errorLogsFor('test-uuid-2')).toEqual([]);
+    });
+
+    it('falls back to the retry count when attempts() is not available (Vitest < 5)', () => {
+      const { testCase } = createTestCase('t-retry-old', 'flaky test');
+      testCase.result = () => ({ state: 'passed', errors: [{ message: 'first try failed' }] });
+      testCase.diagnostic = () => ({ startTime: 1_000, duration: 50, retryCount: 1, repeatCount: 0 });
+
+      reporter.onTestRunStart();
+      reporter.onTestCaseReady(testCase);
+      reporter.onTestCaseResult(testCase);
+
+      expect(client.startTest).toHaveBeenCalledTimes(2);
+      expect(client.startTest.mock.calls.map(retryAttributes)).toEqual([[], [{ key: 'Retry', value: '1' }]]);
+      expect(finishedStatuses()).toEqual([
+        ['test-uuid-0', 'FAILED'],
+        ['test-uuid-1', 'PASSED'],
+      ]);
+      expect(errorLogsFor('test-uuid-0')[0]).toContain('first try failed');
+      expect(errorLogsFor('test-uuid-1')).toEqual([]);
+    });
+
+    it('reports a single test when there was only one attempt', () => {
+      const { testCase } = createTestCase('t-once', 'stable test');
+      testCase.attempts = () => [
+        { state: 'passed', errors: undefined, startTime: 1_000, duration: 10, retryIndex: 0, repeatIndex: 0 },
+      ];
+
+      reporter.onTestRunStart();
+      reporter.onTestCaseReady(testCase);
+      reporter.onTestCaseResult(testCase);
+
+      expect(client.startTest).toHaveBeenCalledTimes(1);
+      expect(finishedStatuses()).toEqual([['test-uuid-0', 'PASSED']]);
+    });
+  });
 });
 
 
