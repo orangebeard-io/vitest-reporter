@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write # Orangebeard pipeline summary comment
 
 concurrency:
   group: test-${{ github.ref }}
@@ -42,3 +43,11 @@ jobs:
           ORANGEBEARD_DESCRIPTION: ${{ github.event.pull_request.title }}
           ORANGEBEARD_ATTRIBUTES: pipeline:pull-request;pr:${{ github.event.pull_request.number }}
           ORANGEBEARD_REFERENCE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ORANGEBEARD_RUN_INFO_FILE: ${{ runner.temp }}/orangebeard-run-info.jsonl
+
+      # Shows the Orangebeard run in the job summary and in a comment on the pull request.
+      - uses: orangebeard-io/pipeline-summary-action@v1
+        if: always()
+        with:
+          token: ${{ secrets.ORANGEBEARD_TOKEN }}
+          run-info-file: ${{ runner.temp }}/orangebeard-run-info.jsonl
