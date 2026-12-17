@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   publish:
-    # The deploy key push of the version bump triggers workflows (unlike GITHUB_TOKEN): never release a release commit
+    # A push with the deploy key triggers workflows (unlike GITHUB_TOKEN), so never release the version bump commit itself
     if: ${{ !startsWith(github.event.head_commit.message, 'chore(release)') }}
     runs-on: ubuntu-latest
     steps:
