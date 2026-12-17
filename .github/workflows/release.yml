@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   publish:
+    # The deploy key push of the version bump triggers workflows (unlike GITHUB_TOKEN): never release a release commit
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release)') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -57,7 +59,7 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           # The output of npm version is the new version number, prefixed with 'v'
-          new_version=$(npm version patch -m "chore(release): 🚀 %s")
+          new_version=$(npm version patch -m "chore(release): 🚀 %s [skip ci]")
           echo "new_version=$new_version" >> $GITHUB_OUTPUT
 
       - name: Build
