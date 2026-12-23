@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "@js-joda/core": "^6.3.2",
-    "@orangebeard-io/javascript-client": "^2.0.13"
+    "@orangebeard-io/javascript-client": "^2.0.14"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
